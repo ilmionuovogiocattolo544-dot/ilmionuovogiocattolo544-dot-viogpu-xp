@@ -1,0 +1,142 @@
+name: Build VirtIO GPU XP Free and Checked
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout personal repository
+        uses: actions/checkout@v4
+
+      - name: Checkout original source
+        uses: actions/checkout@v4
+        with:
+          repository: aarmono/virtio-gpu-xp
+          ref: 1b72936ea69878dc765d0e18dd7b3363c52ff112
+          path: source
+          persist-credentials: false
+
+      - name: Cache WDK 7.1
+        uses: actions/cache@v4
+        with:
+          path: C:\WinDDK
+          key: wdk-7600.16385.1-${{ hashFiles('source/scripts/install-wdk.ps1') }}
+
+      - name: Install WDK 7.1
+        shell: pwsh
+        working-directory: source
+        run: .\scripts\install-wdk.ps1 -Dest C:\WinDDK -Work "$env:RUNNER_TEMP\wdk"
+
+      - name: Build Free and Checked
+        shell: cmd
+        working-directory: source
+        run: |
+          call build.cmd fre
+          if errorlevel 1 exit /b 1
+          call build.cmd chk
+          if errorlevel 1 exit /b 1
+
+      - name: Package and generate catalogs
+        shell: pwsh
+        run: |
+          $root = (Resolve-Path source).Path
+          foreach ($cfg in @('fre','chk')) {
+            $obj = "obj${cfg}_wxp_x86\i386"
+            $pkg = New-Item -ItemType Directory -Force "package\$cfg"
+
+            $files = @{
+              'miniport\viogpu.inf' = 'viogpu.inf'
+              "tools\drvinst\$obj\drvinst.exe" = 'drvinst.exe'
+              "tools\viogpusvc\$obj\viogpusvc.exe" = 'viogpusvc.exe'
+              "miniport\$obj\viogpu.sys" = 'viogpu.sys'
+              "display\$obj\viogpud.dll" = 'viogpud.dll'
+            }
+
+            foreach ($src in $files.Keys) {
+              $path = Join-Path $root $src
+              if (-not (Test-Path $path)) {
+                throw "Missing build output: $path"
+              }
+              Copy-Item $path $pkg.FullName
+            }
+
+            $inf = Join-Path $pkg.FullName 'viogpu.inf'
+            $lines = [System.Collections.Generic.List[string]]::new()
+            (Get-Content $inf) | ForEach-Object { $lines.Add($_) }
+
+            if (-not ($lines | Where-Object { $_ -match '^\s*CatalogFile(\.[^=]+)?\s*=' })) {
+              $version = -1
+              for ($i=0; $i -lt $lines.Count; $i++) {
+                if ($lines[$i] -match '^\s*\[Version\]\s*$') {
+                  $version = $i
+                  break
+                }
+              }
+              if ($version -lt 0) { throw '[Version] section missing' }
+              $lines.Insert($version + 1, 'CatalogFile=viogpu.cat')
+              [IO.File]::WriteAllLines($inf, $lines, [Text.Encoding]::ASCII)
+            }
+
+          }
+
+          $tool = Get-ChildItem C:\WinDDK -Filter Inf2Cat.exe -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1 -ExpandProperty FullName
+
+          if (-not $tool) { throw 'Inf2Cat.exe not found' }
+
+          foreach ($cfg in @('fre','chk')) {
+            $dir = (Resolve-Path "package\$cfg").Path
+            & $tool "/driver:$dir" /os:XP_X86 /verbose
+            if ($LASTEXITCODE -ne 0) { throw "Inf2Cat failed for $cfg" }
+          }
+
+      - name: Create test certificate and sign catalogs
+        shell: pwsh
+        run: |
+          $cert = New-SelfSignedCertificate `
+            -Type CodeSigningCert `
+            -Subject 'CN=VirtIO GPU XP TEST ONLY' `
+            -CertStoreLocation 'Cert:\CurrentUser\My' `
+            -KeyAlgorithm RSA `
+            -KeyLength 2048 `
+            -HashAlgorithm SHA256 `
+            -NotAfter (Get-Date).AddYears(5)
+
+          Export-Certificate -Cert $cert -FilePath package\viogpu-test.cer | Out-Null
+          Import-Certificate -FilePath package\viogpu-test.cer -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
+          Import-Certificate -FilePath package\viogpu-test.cer -CertStoreLocation 'Cert:\CurrentUser\TrustedPublisher' | Out-Null
+
+          $roots = @('C:\WinDDK', "${env:ProgramFiles(x86)}\Windows Kits")
+          $signer = $null
+          foreach ($root in $roots) {
+            if (Test-Path $root) {
+              $signer = Get-ChildItem $root -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
+                Select-Object -First 1 -ExpandProperty FullName
+              if ($signer) { break }
+            }
+          }
+          if (-not $signer) { throw 'SignTool.exe not found' }
+
+          foreach ($cfg in @('fre','chk')) {
+            $cat = "package\$cfg\viogpu.cat"
+            if (-not (Test-Path $cat)) { throw "$cat missing" }
+
+            & $signer sign /v /fd SHA1 /s My /sha1 $cert.Thumbprint $cat
+            if ($LASTEXITCODE -ne 0) { throw "Signing failed: $cfg" }
+
+            & $signer verify /v /pa $cat
+            if ($LASTEXITCODE -ne 0) { throw "Signature verification failed: $cfg" }
+          }
+
+      - name: Upload signed test packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: viogpu-xp-fre-chk-signed-test
+          path: package\
+          retention-days: 7
