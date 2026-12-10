@@ -112,16 +112,28 @@ jobs:
           Import-Certificate -FilePath package\viogpu-test.cer -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
           Import-Certificate -FilePath package\viogpu-test.cer -CertStoreLocation 'Cert:\CurrentUser\TrustedPublisher' | Out-Null
 
-          $roots = @('C:\WinDDK', "${env:ProgramFiles(x86)}\Windows Kits")
-          $signer = $null
-          foreach ($root in $roots) {
-            if (Test-Path $root) {
-              $signer = Get-ChildItem $root -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
-                Select-Object -First 1 -ExpandProperty FullName
-              if ($signer) { break }
-            }
+          $binRoot = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
+          if (-not (Test-Path $binRoot)) {
+            throw "Windows SDK bin directory not found: $binRoot"
           }
-          if (-not $signer) { throw 'SignTool.exe not found' }
+
+          $signer = $null
+          $versions = Get-ChildItem $binRoot -Directory |
+            Sort-Object Name -Descending
+
+          foreach ($version in $versions) {
+            foreach ($arch in @('x86','x64')) {
+              $candidate = Join-Path $version.FullName "$arch\signtool.exe"
+              if (Test-Path $candidate) {
+                $signer = $candidate
+                break
+              }
+            }
+            if ($signer) { break }
+          }
+
+          if (-not $signer) { throw 'SignTool.exe not found in Windows SDK' }
+          Write-Host "Using SignTool: $signer"
 
           foreach ($cfg in @('fre','chk')) {
             $cat = "package\$cfg\viogpu.cat"
