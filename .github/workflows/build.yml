@@ -96,59 +96,9 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Inf2Cat failed for $cfg" }
           }
 
-      - name: Create test certificate and sign catalogs
-        shell: pwsh
-        run: |
-          $cert = New-SelfSignedCertificate `
-            -Type CodeSigningCert `
-            -Subject 'CN=VirtIO GPU XP TEST ONLY' `
-            -CertStoreLocation 'Cert:\CurrentUser\My' `
-            -KeyAlgorithm RSA `
-            -KeyLength 2048 `
-            -HashAlgorithm SHA256 `
-            -NotAfter (Get-Date).AddYears(5)
-
-          Export-Certificate -Cert $cert -FilePath package\viogpu-test.cer | Out-Null
-          Import-Certificate -FilePath package\viogpu-test.cer -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
-          Import-Certificate -FilePath package\viogpu-test.cer -CertStoreLocation 'Cert:\CurrentUser\TrustedPublisher' | Out-Null
-
-          $binRoot = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
-          if (-not (Test-Path $binRoot)) {
-            throw "Windows SDK bin directory not found: $binRoot"
-          }
-
-          $signer = $null
-          $versions = Get-ChildItem $binRoot -Directory |
-            Sort-Object Name -Descending
-
-          foreach ($version in $versions) {
-            foreach ($arch in @('x86','x64')) {
-              $candidate = Join-Path $version.FullName "$arch\signtool.exe"
-              if (Test-Path $candidate) {
-                $signer = $candidate
-                break
-              }
-            }
-            if ($signer) { break }
-          }
-
-          if (-not $signer) { throw 'SignTool.exe not found in Windows SDK' }
-          Write-Host "Using SignTool: $signer"
-
-          foreach ($cfg in @('fre','chk')) {
-            $cat = "package\$cfg\viogpu.cat"
-            if (-not (Test-Path $cat)) { throw "$cat missing" }
-
-            & $signer sign /v /fd SHA1 /s My /sha1 $cert.Thumbprint $cat
-            if ($LASTEXITCODE -ne 0) { throw "Signing failed: $cfg" }
-
-            & $signer verify /v /pa $cat
-            if ($LASTEXITCODE -ne 0) { throw "Signature verification failed: $cfg" }
-          }
-
-      - name: Upload signed test packages
+      - name: Upload unsigned packages
         uses: actions/upload-artifact@v4
         with:
-          name: viogpu-xp-fre-chk-signed-test
+          name: viogpu-xp-fre-chk-unsigned
           path: package\
           retention-days: 7
