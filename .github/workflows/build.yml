@@ -101,12 +101,14 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          Write-Host "STEP 1: Checking .NET certificate support"
+          [System.Security.Cryptography.X509Certificates.CertificateRequest].FullName
           Write-Host "STEP 1: Creating test certificate with .NET"
 
           $rsa = [System.Security.Cryptography.RSA]::Create()
           $rsa.KeySize = 2048
 
-          $subject = [System.Security.Cryptography.X500DistinguishedName]::new('CN=VirtIO GPU XP TEST ONLY')
+          $subject = New-Object System.Security.Cryptography.X509Certificates.X500DistinguishedName -ArgumentList 'CN=VirtIO GPU XP TEST ONLY'
           $request = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new(
             $subject,
             $rsa,
